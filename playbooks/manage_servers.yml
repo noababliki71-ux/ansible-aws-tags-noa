@@ -1,0 +1,67 @@
+---
+- name: Manage EC2 instances based on AWS tags
+  hosts: all
+  become: true
+  gather_facts: true
+
+  pre_tasks:
+    - name: Read tags with fallback (Owner/owner etc.)
+      set_fact:
+        tag_owner: "{{ (tags.Owner | default(tags.owner, true) | default('')) | string }}"
+        tag_name: "{{ (tags.Name | default(tags.name, true) | default('')) | string }}"
+        tag_service: "{{ (tags.Service | default(tags.service, true) | default('')) | string }}"
+        tag_version: "{{ (tags.Version | default(tags.version, true) | default('')) | string }}"
+        tag_restart: "{{ (tags.Restart | default(tags.restart, true) | default('')) | string }}"
+
+    - name: Stop if Owner tag is not Noa
+      fail:
+        msg: "Owner tag is not Noa"
+      when: tag_owner != "Noa"
+
+    - name: Map Service tag to Ubuntu package and service names
+      set_fact:
+        pkg_name: "{{ 'mysql-server' if tag_service == 'mysql' else tag_service }}"
+        svc_name: "{{ 'mysql' if tag_service == 'mysql' else tag_service }}"
+
+  tasks:
+    - name: Set hostname based on Name tag
+      hostname:
+        name: "{{ tag_name }}"
+      when: tag_name | length > 0
+
+    - name: Install service (Ubuntu)
+      apt:
+        name: "{{ pkg_name }}"
+        state: present
+        update_cache: true
+      when: tag_service | length > 0
+
+    - name: Try install specific version if defined
+      apt:
+        name: "{{ pkg_name }}={{ tag_version }}"
+        state: present
+        update_cache: true
+      when:
+        - tag_service | length > 0
+        - tag_version | length > 0
+        - tag_version != "latest"
+      ignore_errors: true
+
+    - name: Enable and start service
+      service:
+        name: "{{ svc_name }}"
+        state: started
+        enabled: true
+      when: tag_service | length > 0
+
+    - name: Create reboot cron from Restart tag
+      cron:
+        name: "Weekly reboot"
+        minute: "0"
+        hour: "{{ tag_restart.split('-')[1] }}"
+        weekday: "{{ tag_restart.split('-')[0] }}"
+        job: "/sbin/reboot"
+        user: root
+      when:
+        - tag_restart | length > 0
+        - "'-' in tag_restart"
